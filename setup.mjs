@@ -1724,8 +1724,10 @@ export function setup(ctx) {
       const m = methodById(skillById(e.skillId), e.actionId), item = itemById(e.itemId), name = e.kind === "skill" ? m?.name : nm(item);
       if (!m || (e.kind !== "skill" && !item)) return fail("this action wasn't found in your game version");
       const opt = m.options[e.altIndex ?? 0] ?? m.options[0], remaining = e.qty - A.runner.gained(e);
+      // a timed step gets what fits in its time (an hour at most), counting the time to gather the materials too
+      const perCraft = () => m.ms + opt.costs.reduce((t, k) => { const x = makeTime(k.item, k.quantity * useOf(m)).ms; return t + (isFinite(x) ? x : 0); }, 0);
       const crafts = e.forMs > 0
-        ? Math.max(1, Math.ceil(Math.min(BATCH_MS, e.forMs - (e.ranMs ?? 0)) / Math.max(1, m.ms)))
+        ? Math.max(1, Math.ceil(Math.min(BATCH_MS, e.forMs - (e.ranMs ?? 0)) / Math.max(1, perCraft())))
         : Math.max(1, Math.ceil(remaining / (e.kind === "skill" ? Math.max(1e-9, m.xp * m.succ) : e.yieldPer > 0 ? e.yieldPer : perAttempt(m, opt))));
       const entries = materialSteps(opt.costs, crafts, e.parent ?? e.id, useOf(m));
       if (!entries) return fail(`${name} needs something the queue can't get on its own`);
@@ -2349,7 +2351,7 @@ export function setup(ctx) {
         (locked ? chips(chip(`${warnIcon}You need ${m.level} ${esc(nm(sk))} for this`, "warn")) : "") +
         step(radio("time", `Keep at it for ${box("aq-qa-h", hours, 64, 'step="1"')} hours ${box("aq-qa-m", mins, 64, 'step="5" max="59"')} minutes`, mode === "time") +
           (product ? radio("amount", `Get ${box("aq-qa-n", last.n ?? 100, 90, 'step="1"')} more ${esc(nm(product))}`, mode === "amount") : "")) +
-        note(product ? "The time only counts while it's running. If it runs out of materials, the queue gets more and that time counts too." : "The time only counts while it's running, not while the queue is paused.") +
+        note((m.options?.[0]?.costs?.length ?? 0) > 0 ? "The time only counts while it's running. If it runs out of materials, the queue gets more, and that time counts too." : "The time only counts while it's running, not while the queue is paused.") +
         `</div>`;
       let pop = null;
       SwalLocale.fire({
