@@ -47,6 +47,12 @@ Woodcutting, Mining, Fishing, Cooking, Smithing, Fletching, Crafting, Runecrafti
 - Cartography makes paper from logs, or surveys the map around where you stand.
 - Archaeology digs at sites where you have a map with charges, and picks the map and your tools. With no map, the goal offers to make one first. If you haven't found a dig site yet, the goal finds one: it surveys in Cartography one hex at a time toward the closest site, travels onto it (asking first when a trip costs GP) and that discovers it.
 
+## Queue anything with a right-click
+
+Right-click a rock, tree, fishing spot, Thieving target, constellation, Firemaking log or a recipe in Smithing, Fletching, Crafting, Runecrafting, Herblore or Summoning. You get a small window where you pick how long to keep at it, like 3 hours of mining Iron, or an amount of what it makes, like 500 Iron Ore. Add a few in a row and you've got your night planned.
+
+The time only counts while the step is actually running, so pausing the queue or closing the game doesn't eat into it. Crafting steps get their own materials when they run out, and that time counts too. Shift + right-click gives you the browser's normal menu.
+
 ## Make 1 and Max upgrade
 
 The crafting screens (Smithing, Fletching, Crafting, Runecrafting, Herblore and Summoning) get a Make 1 button next to Create. It makes one of what you have selected and stops, getting the materials first if you need them. Handy when you just want one new helmet and not 40.

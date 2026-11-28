@@ -429,7 +429,7 @@
       const t0 = performance.now(); s.dispatchEvent(new Event("change", { bubbles: true })); await sleep(0); const dt = performance.now() - t0;
       await sleep(120); const prev = $("mst-tr-prev")?.textContent ?? "";
       if (!prev.trim()) bad.push(`${o.textContent}: empty preview`);
-      if (dt > 1000) bad.push(`${o.textContent}: took ${Math.round(dt)} ms to show`);
+      if (dt > 1000 && !document.hidden) bad.push(`${o.textContent}: took ${Math.round(dt)} ms to show`);
     }
     eq(bad.join("; "), "", "previews:");
     // pick Woodcutting and add it
