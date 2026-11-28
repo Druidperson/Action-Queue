@@ -184,7 +184,7 @@ export function setup(ctx) {
       load() {
         try { this.items = JSON.parse(stored(this.key()) ?? "[]").filter((e) => KINDS.has(e.kind)); } catch (e) { this.items = []; }
         // the runner never survives a reload, so nothing is "in progress" any more (progress counts are kept)
-        for (const e of this.items) { if (["active", "waiting", "blocked"].includes(e.status)) e.status = "pending"; for (const k of ["reason", "ack", "t0", "g0", "asking", "info", "readyAt"]) delete e[k]; }
+        for (const e of this.items) { if (["active", "waiting", "blocked"].includes(e.status)) e.status = "pending"; for (const k of ["reason", "ack", "t0", "g0", "asking", "info", "readyAt", "lastRun"]) delete e[k]; }
         this.autoClear();
         updateBadge();
       },
@@ -238,6 +238,8 @@ export function setup(ctx) {
       return isFinite(per) ? units * per : null;
     };
     const fmtDur = (ms) => { if (!isFinite(ms)) return "an unknown time"; const m = Math.round(ms / 60000); return m < 1 ? "under 1 min" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+    // the game's own clock: the time it has processed up to (stands still while the game is paused or hidden)
+    const gameNow = () => { try { return game.tickTimestamp > 0 ? game.tickTimestamp : Date.now(); } catch (e) { return Date.now(); } };
     // short time for the panel: "45m", "2h 30m"
     const hm = (ms) => { const m = Math.floor((ms ?? 0) / 60000), h = Math.floor(m / 60); return h ? `${h}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`; };
     const fmtClock = (ms) => {
@@ -252,7 +254,9 @@ export function setup(ctx) {
       message: "", activeId: null, activeActor: null,
       focusId: null, // "Do this first": run this entry now without moving it in the list
       elapsed: 0, lastTick: null, // running time since the queue was started (for the progress bar)
-      setState(s, msg = "") { this.state = s; this.message = msg; Panel.render(); },
+      setState(s, msg = "") { this.state = s; this.message = msg; if (s !== "running") this.untime(); Panel.render(); },
+      // timed steps stop counting when the queue stops, pauses or moves to another step
+      untime(id = null) { for (const e of Queue.items) if (id === null || e.id === id) delete e.lastRun; },
       eta() {
         const r = { ms: 0, unknown: 0, manual: 0 };
         for (const e of Queue.items.filter((x) => x.status !== "done")) {
@@ -287,7 +291,7 @@ export function setup(ctx) {
       // what runs a step in the game: the skill, or combat for a fight
       actorOf: (e) => T?.actor?.(e) ?? skillById(e.skillId) ?? null,
       halt(actor = this.activeActor) { try { if (actor && game.activeAction === actor) game.stopActiveAction(); } catch (e) { console.warn(TAG, e); } try { T?.halt?.(); } catch (e) { console.warn(TAG, e); } },
-      release() { this.activeId = null; this.activeActor = null; },
+      release() { if (this.activeId !== null) this.untime(this.activeId); this.activeId = null; this.activeActor = null; },
       leave() {
         if (this.activeId === null) return;
         const prev = Queue.items.find((e) => e.id === this.activeId);
@@ -313,6 +317,7 @@ export function setup(ctx) {
         for (const e of Queue.items) if (e.status === "waiting") e.status = "pending";
         giveBackGear(Queue.items);
         this.release();
+        this.untime();
         Object.assign(this, { focusId: null, elapsed: 0, state: "idle", message: "Stopped" });
         Queue.save();
       },
@@ -451,13 +456,14 @@ export function setup(ctx) {
           }
           const us = cur.untilLevel && skillById(cur.untilSkill ?? cur.skillId);
           if (us && (us.level >= cur.untilLevel || (cur.untilXp && (us.xp ?? 0) >= cur.untilXp))) { this.finish(cur); continue; }
-          // a step "for 3 hours" counts the time it really runs, plus the time its own restock steps spend getting its
-          // materials. Pauses, stops and reloads don't count.
+          // a step "for 3 hours" counts game time while it really runs, plus the time its own restock steps spend getting
+          // its materials. It goes by the game's clock, which stands still while the game is paused or hidden and catches
+          // up after, so it never finishes early. Time while the queue is paused or stopped doesn't count.
           const tmr = cur.forMs > 0 ? cur : cur.parent && Queue.items.find((x) => x.id === cur.parent && x.forMs > 0 && x.status !== "done");
           if (tmr) {
-            const live = T.running(cur);
-            if (live && cur.lastRun) tmr.ranMs = (tmr.ranMs ?? 0) + Math.min(nowT - cur.lastRun, 5000);
-            cur.lastRun = live ? nowT : null;
+            const live = T.running(cur), gt = gameNow();
+            if (live && cur.lastRun > 0 && gt > cur.lastRun) tmr.ranMs = (tmr.ranMs ?? 0) + (gt - cur.lastRun);
+            cur.lastRun = live ? gt : null;
             if (nowT - (tmr.savedAt ?? 0) > 30000) { tmr.savedAt = nowT; Queue.save(); }
             if ((tmr.ranMs ?? 0) >= tmr.forMs) {
               for (const x of Queue.items) if (x.parent === tmr.id && x.status !== "done") x.status = "done";
