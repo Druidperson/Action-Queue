@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.11.0
+- You can queue things straight from the game now. Right-click a rock, tree, fishing spot, Thieving target, constellation, Firemaking log or a recipe (Smithing, Fletching, Crafting, Runecrafting, Herblore, Summoning) and pick how long to keep at it, like 3 hours of mining Iron. If it makes something, you can also pick an amount instead, like 500 Iron Ore. It remembers what you picked last time.
+- Timed steps only count time while they're actually running. Pausing or stopping the queue doesn't count, and neither does time when the game isn't running, so it never ends early. If a timed crafting step runs out of materials, the queue gets more, and that time counts toward it too.
+- The panel shows how far along a timed step is, like "1h 20m / 3h".
+- Whatever a timed step makes is yours to keep, even with auto-sell on.
+- Shift + right-click still opens the browser's normal menu.
+
 ## 2.10.1
 - The Max upgrade window works like the Train window now. It lists every step to get there, and for the upgrade it can't do yet it lists what's in the way: the level you need ("71 Crafting required for Imbued Blue Dragonhide"), drops it can't farm and why ("Green Dragonhide: it drops from Green Dragon, which isn't safe while you're away"), how many you have of how many you need, and GP.
 - If nothing can be upgraded yet, the window shows the steps the first upgrade would take and what's missing, instead of one line.

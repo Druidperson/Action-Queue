@@ -5,7 +5,7 @@
 //   3. Township tasks: the green play buttons on Township tasks, which plan a task and add its steps
 // The parts talk through `parts` below. Other mods still reach the queue as mod.api.actionQueue (or window.actionQueue).
 export function setup(ctx) {
-  const VERSION = "2.10.1";
+  const VERSION = "2.11.0";
   const parts = { aq: null, st: null, installed: false };
 
   // ======================================================================================================================
@@ -184,7 +184,7 @@ export function setup(ctx) {
       load() {
         try { this.items = JSON.parse(stored(this.key()) ?? "[]").filter((e) => KINDS.has(e.kind)); } catch (e) { this.items = []; }
         // the runner never survives a reload, so nothing is "in progress" any more (progress counts are kept)
-        for (const e of this.items) { if (["active", "waiting", "blocked"].includes(e.status)) e.status = "pending"; for (const k of ["reason", "ack", "t0", "g0", "asking", "info", "readyAt"]) delete e[k]; }
+        for (const e of this.items) { if (["active", "waiting", "blocked"].includes(e.status)) e.status = "pending"; for (const k of ["reason", "ack", "t0", "g0", "asking", "info", "readyAt", "lastRun"]) delete e[k]; }
         this.autoClear();
         updateBadge();
       },
@@ -224,6 +224,7 @@ export function setup(ctx) {
     // ---------- time estimates (base speeds; the active entry switches to its measured speed after a few seconds) ----------
     const estimateMs = (e) => {
       if (e.kind === "manual" || e.kind === "ask" || e.status === "done") return 0;
+      if (e.forMs > 0) return Math.max(0, e.forMs - (e.ranMs ?? 0));
       const r = T?.estimate?.(e);
       if (!r) return null;
       if (r.total !== undefined) return r.total;
@@ -237,6 +238,21 @@ export function setup(ctx) {
       return isFinite(per) ? units * per : null;
     };
     const fmtDur = (ms) => { if (!isFinite(ms)) return "an unknown time"; const m = Math.round(ms / 60000); return m < 1 ? "under 1 min" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+    // the game's own clock: 50 ms for every game tick it runs, offline catch-up included. It stands still while the game
+    // is paused or frozen in a hidden tab, so a timed step never finishes on time that didn't happen.
+    const countTicks = () => {
+      if (window.__aqTickHook) return;
+      window.__aqTickHook = true;
+      window.__aqGameTicks ??= 0;
+      try {
+        if (ctx?.patch && typeof Game === "function") return void ctx.patch(Game, "tick").after(() => { window.__aqGameTicks++; });
+      } catch (e) { console.warn(TAG, "couldn't hook the game clock, using a wrapper", e); }
+      const orig = game.tick;
+      game.tick = function (...a) { const r = orig.apply(this, a); window.__aqGameTicks++; return r; };
+    };
+    const gameNow = () => { try { countTicks(); } catch (e) { /* no clock */ } return (window.__aqGameTicks ?? 0) * 50; };
+    // short time for the panel: "45m", "2h 30m"
+    const hm = (ms) => { const m = Math.floor((ms ?? 0) / 60000), h = Math.floor(m / 60); return h ? `${h}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`; };
     const fmtClock = (ms) => {
       const d = new Date(Date.now() + ms), t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { weekday: "short" })} ${t}`;
@@ -249,7 +265,9 @@ export function setup(ctx) {
       message: "", activeId: null, activeActor: null,
       focusId: null, // "Do this first": run this entry now without moving it in the list
       elapsed: 0, lastTick: null, // running time since the queue was started (for the progress bar)
-      setState(s, msg = "") { this.state = s; this.message = msg; Panel.render(); },
+      setState(s, msg = "") { this.state = s; this.message = msg; if (s !== "running") this.untime(); Panel.render(); },
+      // timed steps stop counting when the queue stops, pauses or moves to another step
+      untime(id = null) { for (const e of Queue.items) if (id === null || e.id === id) delete e.lastRun; },
       eta() {
         const r = { ms: 0, unknown: 0, manual: 0 };
         for (const e of Queue.items.filter((x) => x.status !== "done")) {
@@ -284,7 +302,7 @@ export function setup(ctx) {
       // what runs a step in the game: the skill, or combat for a fight
       actorOf: (e) => T?.actor?.(e) ?? skillById(e.skillId) ?? null,
       halt(actor = this.activeActor) { try { if (actor && game.activeAction === actor) game.stopActiveAction(); } catch (e) { console.warn(TAG, e); } try { T?.halt?.(); } catch (e) { console.warn(TAG, e); } },
-      release() { this.activeId = null; this.activeActor = null; },
+      release() { if (this.activeId !== null) this.untime(this.activeId); this.activeId = null; this.activeActor = null; },
       leave() {
         if (this.activeId === null) return;
         const prev = Queue.items.find((e) => e.id === this.activeId);
@@ -310,6 +328,7 @@ export function setup(ctx) {
         for (const e of Queue.items) if (e.status === "waiting") e.status = "pending";
         giveBackGear(Queue.items);
         this.release();
+        this.untime();
         Object.assign(this, { focusId: null, elapsed: 0, state: "idle", message: "Stopped" });
         Queue.save();
       },
@@ -448,7 +467,22 @@ export function setup(ctx) {
           }
           const us = cur.untilLevel && skillById(cur.untilSkill ?? cur.skillId);
           if (us && (us.level >= cur.untilLevel || (cur.untilXp && (us.xp ?? 0) >= cur.untilXp))) { this.finish(cur); continue; }
-          if (got - (cur.startQty ?? 0) >= cur.qty) { this.finish(cur); continue; }
+          // a step "for 3 hours" counts game time while it really runs, plus the time its own restock steps spend getting
+          // its materials. It goes by the game's clock, which stands still while the game is paused or hidden and catches
+          // up after, so it never finishes early. Time while the queue is paused or stopped doesn't count.
+          const tmr = cur.forMs > 0 ? cur : cur.parent && Queue.items.find((x) => x.id === cur.parent && x.forMs > 0 && x.status !== "done");
+          if (tmr) {
+            const live = T.running(cur), gt = gameNow();
+            if (live && cur.lastRun > 0 && gt > cur.lastRun) tmr.ranMs = (tmr.ranMs ?? 0) + (gt - cur.lastRun);
+            cur.lastRun = live ? gt : null;
+            if (nowT - (tmr.savedAt ?? 0) > 30000) { tmr.savedAt = nowT; Queue.save(); }
+            if ((tmr.ranMs ?? 0) >= tmr.forMs) {
+              for (const x of Queue.items) if (x.parent === tmr.id && x.status !== "done") x.status = "done";
+              this.finish(tmr); if (cur !== tmr) this.finish(cur);
+              continue;
+            }
+          }
+          if (!(cur.forMs > 0) && got - (cur.startQty ?? 0) >= cur.qty) { this.finish(cur); continue; }
 
           // a step on a timer (Farming) has no action to run: the trainer plants, waits and harvests
           const tk = T.tick?.(cur);
@@ -547,7 +581,7 @@ export function setup(ctx) {
           : '<i class="fa fa-circle mr-2" style="opacity:.25;font-size:8px;vertical-align:middle"></i>';
         const showProgress = !manual && !done && e.startQty !== undefined && (e.status === "active" || e.status === "blocked" || Runner.gained(e) > 0);
         const xpUnit = e.kind === "skill" ? " XP" : "";
-        const amount = e.kind === "ask" ? (e.what === "buy" ? `x${num(e.qty)}` : "") : isTrain ? (e.xpGoal ? `${num(Math.floor(skillById(e.skillId)?.xp ?? 0))} / ${num(e.targetXp)} XP` : `Level ${skillById(e.skillId)?.level ?? 0} / ${e.targetLevel}`) : showProgress ? `${num(Runner.gained(e))} / ${num(e.qty)}${xpUnit}` : e.kind === "skill" ? `${num(e.qty)} XP` : `x${num(e.qty)}`;
+        const amount = e.forMs > 0 ? `${hm(e.ranMs ?? 0)} / ${hm(e.forMs)}` : e.kind === "ask" ? (e.what === "buy" ? `x${num(e.qty)}` : "") : isTrain ? (e.xpGoal ? `${num(Math.floor(skillById(e.skillId)?.xp ?? 0))} / ${num(e.targetXp)} XP` : `Level ${skillById(e.skillId)?.level ?? 0} / ${e.targetLevel}`) : showProgress ? `${num(Runner.gained(e))} / ${num(e.qty)}${xpUnit}` : e.kind === "skill" ? `${num(e.qty)} XP` : `x${num(e.qty)}`;
         const btn = (act, ic, title, cls = "text-white-50") => `<a data-act="${act}" data-id="${esc(e.id)}" class="pointer-enabled ${cls} ml-2" title="${title}"><i class="fa ${ic}"></i></a>`;
         const sub = done && e.sold ? small("text-muted", esc(e.sold)) : e.reason ? small("text-warning", esc(e.reason))
           : issue ? small("text-warning", `<i class="fa fa-exclamation-triangle"></i> ${esc(issue)}`)
@@ -1690,7 +1724,11 @@ export function setup(ctx) {
       const m = methodById(skillById(e.skillId), e.actionId), item = itemById(e.itemId), name = e.kind === "skill" ? m?.name : nm(item);
       if (!m || (e.kind !== "skill" && !item)) return fail("this action wasn't found in your game version");
       const opt = m.options[e.altIndex ?? 0] ?? m.options[0], remaining = e.qty - A.runner.gained(e);
-      const crafts = Math.max(1, Math.ceil(remaining / (e.kind === "skill" ? Math.max(1e-9, m.xp * m.succ) : e.yieldPer > 0 ? e.yieldPer : perAttempt(m, opt))));
+      // a timed step gets what fits in its time (an hour at most), counting the time to gather the materials too
+      const perCraft = () => m.ms + opt.costs.reduce((t, k) => { const x = makeTime(k.item, k.quantity * useOf(m)).ms; return t + (isFinite(x) ? x : 0); }, 0);
+      const crafts = e.forMs > 0
+        ? Math.max(1, Math.ceil(Math.min(BATCH_MS, e.forMs - (e.ranMs ?? 0)) / Math.max(1, perCraft())))
+        : Math.max(1, Math.ceil(remaining / (e.kind === "skill" ? Math.max(1e-9, m.xp * m.succ) : e.yieldPer > 0 ? e.yieldPer : perAttempt(m, opt))));
       const entries = materialSteps(opt.costs, crafts, e.parent ?? e.id, useOf(m));
       if (!entries) return fail(`${name} needs something the queue can't get on its own`);
       return entries.length ? { ok: true, entries, remaining, crafts, name } : fail("not enough materials (or level too low)");
@@ -2279,7 +2317,85 @@ export function setup(ctx) {
       row.appendChild(x);
       if (at?.parentElement === panel) at.after(row); else panel.appendChild(row);
     };
-    Object.assign(API, { makeOne, maxUpgrade, openMaxUpgrade, upChain, setExplainer: (fn) => { if (typeof fn === "function") explainSource = fn; } });
+    // ----- right-click a rock, tree, fishing spot, Thieving target, constellation, log or recipe: queue it for a while, or
+    // for an amount of what it makes -----
+    const byName = (sk, el) => { const t = el?.textContent?.trim(); return t ? list(sk.actions).find((a) => nm(a) === t || (a.product && nm(a.product) === t)) : null; };
+    const cardAction = (el) => {
+      const c = el?.closest?.("mining-rock, woodcutting-tree, fishing-area-menu-button, thieving-npc-nav, constellation-menu, firemaking-log-menu, artisan-menu, [data-aq-recipe-card]") ??
+        el?.closest?.(list(game.skills).filter((x) => x.menu?.createButton).map((x) => `${x.localID.toLowerCase()}-recipe-option`).join(", ") || "none");
+      if (!c) return null;
+      const t = c.tagName.toLowerCase();
+      if (t === "mining-rock") return [game.mining, c._rock];
+      if (t === "woodcutting-tree") return [game.woodcutting, byName(game.woodcutting, c.treeName)];
+      if (t === "fishing-area-menu-button") return [game.fishing, byName(game.fishing, c.fishName)];
+      if (t === "thieving-npc-nav") return [game.thieving, byName(game.thieving, c.npcName)];
+      if (t === "constellation-menu") return [game.astrology, byName(game.astrology, c.name)];
+      if (t === "firemaking-log-menu") return [game.firemaking, game.firemaking.selectedRecipe];
+      const sk = list(game.skills).find((x) => (t === "artisan-menu" ? x.menu === c : t === `${x.localID.toLowerCase()}-recipe-option`));
+      if (!sk) return null;
+      return [sk, t === "artisan-menu" ? sk.selectedRecipe : byName(sk, c.recipeName)];
+    };
+    const queueTimed = (sk, a, ms, top) => A.queue.add([{ kind: "skill", skillId: sk.id, actionId: a.id, qty: 0, forMs: ms, keepExtra: true, label: `${nm(sk)}: ${nm(a)} for ${hmText(ms)}` }], top, sk);
+    const hmText = (ms) => { const m = Math.round(ms / 60000), h = Math.floor(m / 60); return h ? `${plural(h, "hour")}${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`; };
+    const LAST_TIMED = "aq-timed-last";
+    const openQueueAction = (sk, a) => {
+      const m = methodById(sk, a.id);
+      if (!m) return A.tell(`The queue can't run ${nm(a)} yet.`, sk);
+      const product = a.product ?? null, locked = (m.level ?? 1) > sk.level;
+      let last = {}; try { last = JSON.parse(localStorage.getItem(LAST_TIMED) ?? "{}") || {}; } catch (e) { /* no saved choice */ }
+      const hours = last.h ?? 3, mins = last.m ?? 0, mode = product && last.mode === "amount" ? "amount" : "time";
+      const radio = (v, txt, on) => `<label class="d-flex align-items-center justify-content-center m-1" style="gap:6px"><input type="radio" name="aq-qa-mode" value="${v}"${on ? " checked" : ""}>${txt}</label>`;
+      const box = (id, v, w, attrs = "") => `<input id="${id}" type="number" min="0" value="${v}" class="form-control form-control-sm d-inline-block text-center" style="width:${w}px" ${attrs}>`;
+      const html = `<div class="text-center font-size-sm aq-pop">` +
+        step(`<div class="aq-title">${icon(product ?? a)}<b>${esc(nm(a))}</b></div>` + chips(chip(`${icon(sk)}${esc(nm(sk))}`), chip(`Level ${m.level ?? 1}`, locked ? "warn" : ""))) +
+        (locked ? chips(chip(`${warnIcon}You need ${m.level} ${esc(nm(sk))} for this`, "warn")) : "") +
+        step(radio("time", `Keep at it for ${box("aq-qa-h", hours, 64, 'step="1"')} hours ${box("aq-qa-m", mins, 64, 'step="5" max="59"')} minutes`, mode === "time") +
+          (product ? radio("amount", `Get ${box("aq-qa-n", last.n ?? 100, 90, 'step="1"')} more ${esc(nm(product))}`, mode === "amount") : "")) +
+        note((m.options?.[0]?.costs?.length ?? 0) > 0 ? "The time only counts while it's running. If it runs out of materials, the queue gets more, and that time counts too." : "The time only counts while it's running, not while the queue is paused.") +
+        `</div>`;
+      let pop = null;
+      SwalLocale.fire({
+        title: "Add to the queue", width: 560, html, didOpen: (p) => { pop = p; },
+        confirmButtonText: "Close", showDenyButton: !locked, denyButtonText: '<i class="fa fa-play mr-1"></i>Add to queue',
+        showCancelButton: !locked, cancelButtonText: '<i class="fa fa-arrow-up mr-1"></i>Add to top',
+        customClass: { popup: "aq-swal", confirmButton: "btn btn-primary m-1", denyButton: "btn btn-success m-1", cancelButton: "btn btn-warning m-1" },
+      })?.then?.((x) => {
+        const top = x?.dismiss === "cancel";
+        // the popup can be pressed before its opening animation ends, so don't count on didOpen having run
+        pop ??= (() => { try { return SwalLocale.getPopup(); } catch (e) { return null; } })();
+        if (locked || !pop || (!x?.isDenied && !top)) return;
+        const val = (id) => Math.max(0, Math.floor(Number(pop.querySelector(id)?.value) || 0));
+        const pick = pop.querySelector('input[name="aq-qa-mode"]:checked')?.value ?? "time";
+        const choice = { mode: pick, h: val("#aq-qa-h"), m: Math.min(59, val("#aq-qa-m")), n: val("#aq-qa-n") || 100 };
+        try { localStorage.setItem(LAST_TIMED, JSON.stringify(choice)); } catch (e) { /* not saved */ }
+        let added = 0;
+        if (pick === "amount" && product) {
+          const miss = itemMissing(product, choice.n, true);
+          if (miss.length) return A.tell(`Can't queue ${nm(product)} yet: it needs ${miss.map((y) => y.text).join(", ")}.`, sk);
+          added = A.queue.add(toEntries(buildRows(product, choice.n, true)), top, sk);
+        } else {
+          const ms = (choice.h * 60 + choice.m) * 60000;
+          if (!(ms > 0)) return A.tell("Pick how long to keep at it.", sk);
+          added = queueTimed(sk, a, ms, top);
+        }
+        A.panel.open();
+        if (added && A.settings.get("autoStart") && A.runner.state !== "running") A.runner.start();
+      });
+    };
+    const onCardMenu = (ev) => {
+      if (ev.shiftKey) return; // Shift + right-click keeps the browser's own menu
+      let hit = null;
+      try { hit = cardAction(ev.target); } catch (e) { return; }
+      const [sk, a] = hit ?? [];
+      if (!sk || !a || !methodById(sk, a.id)) return;
+      ev.preventDefault(); ev.stopPropagation();
+      try { openQueueAction(sk, a); } catch (e) { console.warn(TAG, "add to queue", e); }
+    };
+    if (window.__aqCardMenu) document.removeEventListener("contextmenu", window.__aqCardMenu, true);
+    window.__aqCardMenu = onCardMenu;
+    document.addEventListener("contextmenu", onCardMenu, true);
+
+    Object.assign(API, { makeOne, maxUpgrade, openMaxUpgrade, upChain, openQueueAction, queueTimed, cardAction, setExplainer: (fn) => { if (typeof fn === "function") explainSource = fn; } });
 
     const mount = () => {
       if (A) A.addButton("mst-train-btn", "Train a skill: queue an item or a level goal", "fa-chart-line", 16, () => openTrain());
