@@ -505,12 +505,12 @@
     rockEl.dispatchEvent(ev);
     ok(ev.defaultPrevented, "the browser menu should be replaced");
     ok(await waitFor(() => swalTitle() === "Add to the queue", 3000, 50), "the window didn't open");
-    const pop = document.querySelector(".swal2-popup");
+    const pop = document.querySelector(".swal2-popup:not(.swal2-hide)");
     pop.querySelector("#aq-qa-h").value = 1; pop.querySelector("#aq-qa-m").value = 30;
     pop.querySelector('input[value="time"]').checked = true;
-    pop.querySelector(".swal2-deny").click(); await sleep(400);
+    pop.querySelector(".swal2-deny").click();
+    ok(await waitFor(() => items().some((x) => x.forMs > 0), 3000, 50), `no timed step was added (queue: ${items().map((x) => x.label).join(", ") || "empty"})`);
     const e = items().find((x) => x.forMs > 0);
-    ok(e, "no timed step was added");
     eq(e.forMs, 90 * 60000, "time:");
     has(e.label, "Copper for 1 hour 30 min");
     // Shift + right-click keeps the browser's menu
