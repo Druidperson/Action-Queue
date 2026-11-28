@@ -2361,6 +2361,8 @@ export function setup(ctx) {
         customClass: { popup: "aq-swal", confirmButton: "btn btn-primary m-1", denyButton: "btn btn-success m-1", cancelButton: "btn btn-warning m-1" },
       })?.then?.((x) => {
         const top = x?.dismiss === "cancel";
+        // the popup can be pressed before its opening animation ends, so don't count on didOpen having run
+        pop ??= (() => { try { return SwalLocale.getPopup(); } catch (e) { return null; } })();
         if (locked || !pop || (!x?.isDenied && !top)) return;
         const val = (id) => Math.max(0, Math.floor(Number(pop.querySelector(id)?.value) || 0));
         const pick = pop.querySelector('input[name="aq-qa-mode"]:checked')?.value ?? "time";
