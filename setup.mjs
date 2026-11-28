@@ -238,8 +238,19 @@ export function setup(ctx) {
       return isFinite(per) ? units * per : null;
     };
     const fmtDur = (ms) => { if (!isFinite(ms)) return "an unknown time"; const m = Math.round(ms / 60000); return m < 1 ? "under 1 min" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
-    // the game's own clock: the time it has processed up to (stands still while the game is paused or hidden)
-    const gameNow = () => { try { return game.tickTimestamp > 0 ? game.tickTimestamp : Date.now(); } catch (e) { return Date.now(); } };
+    // the game's own clock: 50 ms for every game tick it runs, offline catch-up included. It stands still while the game
+    // is paused or frozen in a hidden tab, so a timed step never finishes on time that didn't happen.
+    const countTicks = () => {
+      if (window.__aqTickHook) return;
+      window.__aqTickHook = true;
+      window.__aqGameTicks ??= 0;
+      try {
+        if (ctx?.patch && typeof Game === "function") return void ctx.patch(Game, "tick").after(() => { window.__aqGameTicks++; });
+      } catch (e) { console.warn(TAG, "couldn't hook the game clock, using a wrapper", e); }
+      const orig = game.tick;
+      game.tick = function (...a) { const r = orig.apply(this, a); window.__aqGameTicks++; return r; };
+    };
+    const gameNow = () => { try { countTicks(); } catch (e) { /* no clock */ } return (window.__aqGameTicks ?? 0) * 50; };
     // short time for the panel: "45m", "2h 30m"
     const hm = (ms) => { const m = Math.floor((ms ?? 0) / 60000), h = Math.floor(m / 60); return h ? `${h}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`; };
     const fmtClock = (ms) => {
