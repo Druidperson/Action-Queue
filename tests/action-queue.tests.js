@@ -498,6 +498,38 @@
     ok(r2.steps >= 1 && r2.entries.some((e) => e.kind === "ask" && e.what === "upgrade"), "no upgrade step");
     ok([...r2.cost.values()].some((n) => n >= 100000), "the GP cost should show");
   }));
+  test(TR, "right-clicking a rock opens Add to the queue and adds a timed step", () => sandbox(async () => {
+    const rockEl = [...document.querySelectorAll("mining-rock")].find((e) => e._rock?.id === "melvorD:Copper_Ore");
+    if (!rockEl) skip("no Copper rock on the page");
+    const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    rockEl.dispatchEvent(ev);
+    ok(ev.defaultPrevented, "the browser menu should be replaced");
+    ok(await waitFor(() => swalTitle() === "Add to the queue", 3000, 50), "the window didn't open");
+    const pop = document.querySelector(".swal2-popup");
+    pop.querySelector("#aq-qa-h").value = 1; pop.querySelector("#aq-qa-m").value = 30;
+    pop.querySelector('input[value="time"]').checked = true;
+    pop.querySelector(".swal2-deny").click(); await sleep(400);
+    const e = items().find((x) => x.forMs > 0);
+    ok(e, "no timed step was added");
+    eq(e.forMs, 90 * 60000, "time:");
+    has(e.label, "Copper for 1 hour 30 min");
+    // Shift + right-click keeps the browser's menu
+    const ev2 = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, shiftKey: true });
+    rockEl.dispatchEvent(ev2);
+    ok(!ev2.defaultPrevented, "Shift + right-click should be left alone");
+  }));
+  test(TR, "a timed step runs for its time, and pausing doesn't count", () => sandbox(async () => {
+    liveOk();
+    const wc = game.woodcutting, tree = wc.actions.getObjectByID("melvorD:Normal");
+    S().queueTimed(wc, tree, 6000, false);
+    A().runner.start();
+    ok(await waitFor(() => (items()[0]?.ranMs ?? 0) > 1000, 8000, 100), "the timer never started");
+    A().runner.pause("test"); const held = items()[0].ranMs; await sleep(2500);
+    eq(items()[0].ranMs, held, "time counted while paused:");
+    A().runner.start();
+    ok(await waitFor(() => items()[0]?.status === "done" || !items().length, 15000, 200), "it never finished");
+    ok(!game.activeAction || game.activeAction !== wc, "woodcutting kept going");
+  }), { live: true });
   test(TR, "the chance to make double means fewer crafts",() => stubSmith({ getDoublingChance: (o) => (a) => (a?.product?.id === "melvorD:Iron_Platebody" ? 100 : o(a)) }, () => {
     const plate = item("melvorD:Iron_Platebody");
     eq(ironBars(S().plan.buildRows(plate, 1000, true)), 2500, "bars for 1,000 with every craft doubled:");
